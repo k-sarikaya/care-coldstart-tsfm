@@ -16,7 +16,6 @@ if str(_VENDORED_ROOT) not in sys.path:
 from energy_fault_detector.evaluation.care_score import CAREScore  # noqa: E402
 
 
-NORMAL_STATUS_VALUES = frozenset({0, 2})
 VARIANTS = ("authors_note", "strict", "authors_note_no_conflict")
 
 
@@ -37,11 +36,20 @@ def care_default_parameters() -> dict:
     }
 
 
-def normal_index_from_status(frame: pd.DataFrame, status_column: str) -> pd.Series:
+def normal_index_from_status(
+    frame: pd.DataFrame,
+    status_column: str,
+    normal_status_values: Iterable,
+) -> pd.Series:
     """Build the normal-operation mask from status values only."""
     if status_column not in frame:
         raise KeyError(f"status column not found: {status_column}")
-    return frame[status_column].isin(NORMAL_STATUS_VALUES)
+    numeric = pd.to_numeric(frame[status_column], errors="coerce")
+    invalid = numeric.isna() & frame[status_column].notna()
+    if invalid.any():
+        values = sorted(frame.loc[invalid, status_column].astype(str).unique())
+        raise ValueError(f"status column contains non-numeric values: {values}")
+    return numeric.isin(pd.Series(list(normal_status_values), dtype=float))
 
 
 def cached_event_record(
@@ -54,7 +62,13 @@ def cached_event_record(
     """Load one cached prediction section and pair it with its event_info row."""
     dataset_path = cache_root / farm / cfg["layout"]["datasets_subdir"] / f"{dataset}.parquet"
     event_path = cache_root / farm / cfg["layout"]["event_info_filename"]
-    frame = pd.read_parquet(dataset_path)
+    time_column = cfg["columns"]["time"]
+    partition_column = cfg["columns"]["partition"]
+    status_column = cfg["columns"]["status"]
+    frame = pd.read_parquet(
+        dataset_path,
+        columns=[time_column, partition_column, status_column],
+    )
     event_info = pd.read_csv(
         event_path,
         sep=cfg["csv"]["sep"],
@@ -67,9 +81,6 @@ def cached_event_record(
     if event.empty:
         raise ValueError(f"no event_info row for {farm}/{dataset}")
     event = event.iloc[0]
-    time_column = cfg["columns"]["time"]
-    partition_column = cfg["columns"]["partition"]
-    status_column = cfg["columns"]["status"]
     prediction_mask = frame[partition_column].astype(str).eq("prediction")
     prediction = frame.loc[prediction_mask].copy()
     timestamps = pd.to_datetime(prediction[time_column], errors="coerce")
@@ -88,7 +99,11 @@ def cached_event_record(
         "event_start": start,
         "event_end": end,
         "predicted_anomalies": output,
-        "normal_index": normal_index_from_status(prediction, status_column).set_axis(prediction.index),
+        "normal_index": normal_index_from_status(
+            prediction,
+            status_column,
+            cfg["normal_status_values"],
+        ).set_axis(prediction.index),
         "event_conflict": conflict,
     }
 
