@@ -1,6 +1,7 @@
 """Data-hygiene checks that learn all train-only transformations per dataset."""
 from __future__ import annotations
 
+import gc
 from pathlib import Path
 
 import numpy as np
@@ -68,7 +69,6 @@ def run_hygiene(cache_root: Path, out_dir: Path, cfg: dict) -> None:
     pcol = cfg["columns"]["partition"]
     scol = cfg["columns"]["status"]
     train_values = set(str(value) for value in cfg["partition_train_values"])
-    normal_values = set(cfg["normal_status_values"])
     constant_rows: list[dict] = []
     zero_rows: list[dict] = []
     partition_rows: list[dict] = []
@@ -83,7 +83,8 @@ def run_hygiene(cache_root: Path, out_dir: Path, cfg: dict) -> None:
         for parquet_path in farm_datasets(farm_dir, cfg, ".parquet"):
             dataset = parquet_path.stem
             frame = read_dataset(parquet_path)
-            datasets.append((farm, dataset, frame))
+            metadata = [column for column in (tcol, acol, pcol, scol) if column in frame]
+            datasets.append((farm, dataset, frame[metadata].copy()))
             train_mask = frame[pcol].astype(str).isin(train_values) if pcol in frame else pd.Series(
                 False, index=frame.index
             )
@@ -160,6 +161,8 @@ def run_hygiene(cache_root: Path, out_dir: Path, cfg: dict) -> None:
                                 "n_rows": int(count),
                             }
                         )
+            del train, timestamps, train_mask, frame
+            gc.collect()
 
     constants = pd.DataFrame(constant_rows)
     constants.to_csv(out_dir / "constant_columns.csv", index=False)

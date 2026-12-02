@@ -1,7 +1,8 @@
 import numpy as np
 import pandas as pd
+import pytest
 
-from care_coldstart.scoring import CAREScore
+from care_coldstart.scoring import CAREScore, normal_index_from_status
 
 
 def _event(predictions, label):
@@ -51,3 +52,18 @@ def test_criticality_threshold_is_inclusive_at_72():
     )
     assert scorer.evaluated_events.iloc[0]["max_criticality"] == 72
     assert bool(scorer.evaluated_events.iloc[0]["anomaly_detected"]) is True
+
+
+def test_normal_index_accepts_string_status_values():
+    frame = pd.DataFrame({"status_type_id": ["0", "2", "4"]})
+    assert normal_index_from_status(frame, "status_type_id", [0, 2]).tolist() == [
+        True,
+        True,
+        False,
+    ]
+
+
+def test_normal_index_rejects_non_numeric_status_values():
+    frame = pd.DataFrame({"status_type_id": ["0", "unknown"]})
+    with pytest.raises(ValueError, match="non-numeric"):
+        normal_index_from_status(frame, "status_type_id", [0, 2])
