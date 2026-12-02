@@ -1,0 +1,51 @@
+# Source and layout assumptions for the CARE to Compare dataset.
+# Every layout/column value below is an assumption to be verified on the real data.
+zenodo:
+  record_id: "15846963"
+  doi: 10.5281/zenodo.15846963
+  filename: CARE_To_Compare.zip
+  url: https://zenodo.org/records/15846963/files/CARE_To_Compare.zip?download=1
+  md5: 2547b58c21ac8c242d13232860cf500c
+  license: CC BY-SA 4.0
+
+seed: 42
+
+layout:
+  event_info_filename: event_info.csv
+  feature_description_filename: feature_description.csv
+  datasets_subdir: datasets
+  doc_globs: ["README*", "*.md", "*.txt"]
+  doc_max_depth: 2
+
+csv:
+  sep: ";"
+  encoding: utf-8
+
+columns:
+  time: time_stamp
+  asset: asset_id
+  row_id: id
+  partition: train_test
+  status: status_type_id
+
+# Values of the partition column treated as the training part. Verify against the real data.
+partition_train_values: ["train"]
+
+event_info_columns:
+  event_id: event_id
+  label: event_label
+  start: event_start
+  end: event_end
+  asset: asset_id
+  description: event_description
+
+# Feature names matching this pattern are reported as anonymized.
+anonymized_feature_regex: '^(sensor|feature|var|channel)_?\d+'
+
+# Case-insensitive substrings used to find passages to quote verbatim from the documentation.
+doc_keywords:
+  status_type_id: ["status_type_id"]
+  train_test_partition: ["train_test", "train/test", "training", "prediction"]
+  event_start_end: ["event_start", "event_end"]
+  missing_values: ["missing", "nan", "zero", "filled"]
+doc_max_matches_per_file: 60

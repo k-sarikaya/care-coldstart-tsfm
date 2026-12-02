@@ -1,1 +1,44 @@
 # care-coldstart-tsfm
+
+Early fault detection on wind turbines from SCADA data, targeting turbines with
+no history ("cold start"): pre-trained time-series foundation models are
+evaluated as normal-behaviour models.
+
+Data: "CARE to Compare" v6, Zenodo record 15846963
+(DOI 10.5281/zenodo.15846963), file `CARE_To_Compare.zip`, licence CC BY-SA 4.0.
+
+Step A0 (this state of the repository) only downloads, converts and audits the
+data. No model is trained and no anomaly method is implemented.
+
+## Layout
+
+- `care_coldstart/` – package (config, download, conversion, audit, report)
+- `scripts/` – command-line entry points
+- `configs/` – `paths.yaml` (locations) and `dataset.yaml` (source and layout assumptions)
+- `notebooks/00_colab_setup.ipynb` – Colab driver for step A0
+- `results/` – small CSV/MD outputs copied from a run
+- `tests/` – pytest suite using a synthetic CARE-like structure
+
+## Paths
+
+All scripts read `configs/paths.yaml`. Any key can be overridden with an
+environment variable `CARE_<KEY>`: `CARE_DATA_ROOT`, `CARE_ZIP_LOCAL_PATH`,
+`CARE_ZIP_DRIVE_PATH`, `CARE_CACHE_ROOT`, `CARE_RESULTS_ROOT`
+(`CARE_PATHS_YAML` and `CARE_DATASET_YAML` select alternative config files).
+
+## Running on Colab
+
+1. Open `notebooks/00_colab_setup.ipynb` in Colab (GitHub tab or upload).
+2. Run all cells. The notebook mounts Google Drive, clones or updates this
+   repository, installs `requirements.txt`, then runs, in order:
+   `scripts/download_data.py --keep-zip-on-drive`, `scripts/convert_to_parquet.py`,
+   `scripts/00_data_audit.py`, `scripts/print_report_a0.py`.
+3. The zip is stored on Drive, the extracted data lives on Colab's temporary
+   disk, the Parquet cache and audit outputs are written to Drive.
+
+## Tests
+
+```
+pip install -r requirements-dev.txt
+pytest
+```
