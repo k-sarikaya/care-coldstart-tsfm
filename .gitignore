@@ -1,0 +1,18 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+.ipynb_checkpoints/
+.venv/
+venv/
+
+# Raw data and caches never enter the repository
+*.zip
+*.parquet
+*.part
+care_raw/
+cache/
+CARE_To_Compare/
+
+# results/ holds only small CSV/MD files
+results/**/*.parquet
+results/**/*.zip

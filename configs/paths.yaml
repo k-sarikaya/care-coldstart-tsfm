@@ -1,0 +1,7 @@
+# Defaults target Google Colab. Each key can be overridden by an environment
+# variable named CARE_<KEY> (e.g. CARE_DATA_ROOT).
+DATA_ROOT: /content/care_raw
+ZIP_LOCAL_PATH: /content/care_raw/CARE_To_Compare.zip
+ZIP_DRIVE_PATH: /content/drive/MyDrive/care_coldstart/raw/CARE_To_Compare.zip
+CACHE_ROOT: /content/drive/MyDrive/care_coldstart/cache
+RESULTS_ROOT: /content/drive/MyDrive/care_coldstart/results
