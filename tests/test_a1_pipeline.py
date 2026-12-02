@@ -1,6 +1,57 @@
+import gc
+import tracemalloc
+
 import pandas as pd
 
 from conftest import run_script
+from care_coldstart.config import load_dataset_cfg
+from care_coldstart.convert import convert_all
+from care_coldstart.hygiene import run_hygiene
+
+
+EXPECTED_CONSTANT_COLUMNS = [
+    ("Wind Farm A", "0", 60, 3, 0, "", ""),
+    ("Wind Farm A", "1", 80, 3, 0, "", ""),
+    ("Wind Farm B", "0", 60, 2, 0, "", ""),
+    ("Wind Farm B", "1", 80, 2, 0, "", ""),
+]
+
+EXPECTED_ZERO_RUNS = [
+    ("Wind Farm A", "0", 3, 1, 0.0069444444444444, "wind_speed_avg",
+     "sensor_0_avg:0|sensor_1_avg:0|wind_speed_avg:0"),
+    ("Wind Farm A", "1", 3, 1, 0.0069444444444444, "wind_speed_avg",
+     "sensor_0_avg:0|sensor_1_avg:0|wind_speed_avg:0"),
+    ("Wind Farm B", "0", 2, 10, 0.0694444444444444, "sensor_0_avg",
+     "sensor_0_avg:0.0833333333333|power_avg:0"),
+    ("Wind Farm B", "1", 2, 10, 0.0694444444444444, "sensor_0_avg",
+     "sensor_0_avg:0.0833333333333|power_avg:0"),
+]
+
+EXPECTED_CONTAMINATION = [
+    ("Wind Farm A", "0", "A1", "2020-01-01 00:00:00", "2020-01-01 09:50:00", "", 0, 0, ""),
+    ("Wind Farm A", "1", "A2", "2020-01-01 00:00:00", "2020-01-01 13:10:00", "", 0, 0, ""),
+    ("Wind Farm B", "0", "B1", "2020-01-01 00:00:00", "2020-01-01 09:50:00", "", 0, 0, ""),
+    ("Wind Farm B", "1", "B2", "2020-01-01 00:00:00", "2020-01-01 13:10:00", "", 0, 0, ""),
+]
+
+EXPECTED_STATUS_BY_PARTITION = [
+    ("Wind Farm A", "0", "prediction", 2, 30),
+    ("Wind Farm A", "0", "prediction", 0, 30),
+    ("Wind Farm A", "0", "train", 2, 33),
+    ("Wind Farm A", "0", "train", 0, 27),
+    ("Wind Farm A", "1", "prediction", 2, 20),
+    ("Wind Farm A", "1", "prediction", 0, 20),
+    ("Wind Farm A", "1", "train", 0, 43),
+    ("Wind Farm A", "1", "train", 2, 37),
+    ("Wind Farm B", "0", "prediction", 0, 37),
+    ("Wind Farm B", "0", "prediction", 2, 23),
+    ("Wind Farm B", "0", "train", 0, 34),
+    ("Wind Farm B", "0", "train", 2, 26),
+    ("Wind Farm B", "1", "prediction", 0, 22),
+    ("Wind Farm B", "1", "prediction", 2, 18),
+    ("Wind Farm B", "1", "train", 0, 41),
+    ("Wind Farm B", "1", "train", 2, 39),
+]
 
 
 def test_hygiene_and_baselines_end_to_end(synthetic, env):
@@ -31,3 +82,61 @@ def test_hygiene_and_baselines_end_to_end(synthetic, env):
 
     report = run_script("print_report_a1.py", execution_env)
     assert "RAPOR A1 — VERİ" in report.stdout
+
+
+def test_hygiene_outputs_match_pre_memory_fix_snapshot(synthetic, tmp_path):
+    cache = tmp_path / "cache"
+    output = tmp_path / "hygiene"
+    cfg = load_dataset_cfg()
+    convert_all(synthetic.parent, cache, cfg, log=lambda *_args: None)
+    run_hygiene(cache, output, cfg)
+
+    constants = pd.read_csv(
+        output / "constant_columns.csv",
+        dtype={"dataset": str},
+        keep_default_na=False,
+    )
+    assert list(constants.itertuples(index=False, name=None)) == EXPECTED_CONSTANT_COLUMNS
+
+    zero_runs = pd.read_csv(
+        output / "zero_runs.csv",
+        dtype={"dataset": str},
+        keep_default_na=False,
+    )
+    assert list(zero_runs.itertuples(index=False, name=None)) == EXPECTED_ZERO_RUNS
+
+    conflicts = pd.read_csv(output / "event_conflicts.csv", keep_default_na=False)
+    assert conflicts.empty
+    assert list(conflicts.columns) == [
+        "farm", "asset_id", "event_id_left", "event_label_left",
+        "event_start_left", "event_end_left", "event_id_right",
+        "event_label_right", "event_start_right", "event_end_right",
+    ]
+
+    contamination = pd.read_csv(
+        output / "train_contamination.csv",
+        dtype={"dataset": str},
+        keep_default_na=False,
+    )
+    assert list(contamination.itertuples(index=False, name=None)) == EXPECTED_CONTAMINATION
+
+    statuses = pd.read_csv(
+        output / "status_by_partition.csv",
+        dtype={"dataset": str},
+        keep_default_na=False,
+    )
+    assert list(statuses.itertuples(index=False, name=None)) == EXPECTED_STATUS_BY_PARTITION
+
+
+def test_hygiene_synthetic_peak_memory_is_recorded(synthetic, tmp_path):
+    cache = tmp_path / "cache"
+    output = tmp_path / "hygiene"
+    cfg = load_dataset_cfg()
+    convert_all(synthetic.parent, cache, cfg, log=lambda *_args: None)
+    gc.collect()
+    tracemalloc.start()
+    run_hygiene(cache, output, cfg)
+    _current, peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    assert peak > 0
+    print(f"synthetic_hygiene_peak_bytes={peak}")
