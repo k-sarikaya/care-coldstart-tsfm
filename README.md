@@ -10,12 +10,16 @@ Data: "CARE to Compare" v6, Zenodo record 15846963
 Step A0 (this state of the repository) only downloads, converts and audits the
 data. No model is trained and no anomaly method is implemented.
 
+Step A1 adds data-hygiene checks, the official CARE score adapter, and control
+baselines. It does not add a foundation model or the cold-start protocol.
+
 ## Layout
 
 - `care_coldstart/` – package (config, download, conversion, audit, report)
 - `scripts/` – command-line entry points
 - `configs/` – `paths.yaml` (locations) and `dataset.yaml` (source and layout assumptions)
 - `notebooks/00_colab_setup.ipynb` – Colab driver for step A0
+- `notebooks/01_hygiene_baselines.ipynb` – CPU Colab driver for step A1
 - `results/` – small CSV/MD outputs copied from a run
 - `tests/` – pytest suite using a synthetic CARE-like structure
 
@@ -35,6 +39,13 @@ environment variable `CARE_<KEY>`: `CARE_DATA_ROOT`, `CARE_ZIP_LOCAL_PATH`,
    `scripts/00_data_audit.py`, `scripts/print_report_a0.py`.
 3. The zip is stored on Drive, the extracted data lives on Colab's temporary
    disk, the Parquet cache and audit outputs are written to Drive.
+
+## Running A1 on Colab
+
+Use `notebooks/01_hygiene_baselines.ipynb` after the A0 cache exists. It runs
+the hygiene checks, control baselines and A1 report on CPU. All transformations
+used by the isolation-forest baseline are learned separately from each
+dataset's training rows.
 
 ## Tests
 
