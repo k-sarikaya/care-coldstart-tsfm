@@ -258,7 +258,7 @@ class Chronos2Nbm:
                                         context_length=len(self.ctx_y))
         results = [[] for _ in xs]
         for (k, n), out in zip(owners, outputs):
-            median = np.asarray(out.detach().cpu().numpy() if hasattr(out, "detach") else out)[:, self.q_index, :]
+            median = np.asarray(out.detach().cpu().float().numpy() if hasattr(out, "detach") else out)[:, self.q_index, :]
             results[k].append(median.T[:n])
         return [np.vstack(r) if r else np.empty((0, self.ctx_y.shape[1])) for r in results]
 
