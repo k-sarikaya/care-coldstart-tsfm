@@ -220,6 +220,7 @@ def test_clean_split_passes_every_check():
     ("source_bad_status", {"source_normal_status", "source_normal_in_every_copy"}),
     ("source_bad_in_other_copy", {"source_normal_in_every_copy"}),
     ("source_duplicate", {"source_no_duplicates"}),
+    ("source_from_excluded_file", {"source_majority_version_only"}),
     ("eval_truncated", {"eval_full_prediction_partition"}),
 ])
 def test_each_leakage_check_detects_its_violation(corruption, failing):
@@ -247,6 +248,9 @@ def test_each_leakage_check_detects_its_violation(corruption, failing):
         kwargs["nonnormal"] = kwargs["nonnormal"].append(extra)
     elif corruption == "source_duplicate":
         source = pd.concat([source, source.iloc[[0]]])
+    elif corruption == "source_from_excluded_file":
+        source = source.assign(src="3")
+        kwargs["excluded_datasets"] = frozenset({"3"})
     elif corruption == "eval_truncated":
         evaluation = evaluation.iloc[:-1]
     out = check_split(hist, source, evaluation, **kwargs)
@@ -256,7 +260,9 @@ def test_each_leakage_check_detects_its_violation(corruption, failing):
 # ---------------------------------------------------------------- end to end on the synthetic CARE tree
 def test_protocol_scripts_end_to_end(synthetic, env, tmp_path):
     protocol_yaml = tmp_path / "protocol.yaml"
-    protocol_yaml.write_text(yaml.safe_dump(_pcfg(history_windows=["0h", "2h", "full"])), encoding="utf-8")
+    pcfg = _pcfg(history_windows=["0h", "2h", "full"])
+    pcfg["source_pool"] = {**pcfg["source_pool"], "version_rule": "majority"}
+    protocol_yaml.write_text(yaml.safe_dump(pcfg), encoding="utf-8")
     execution_env = {**env, "CARE_DATA_ROOT": synthetic.parent, "CARE_PROTOCOL_YAML": protocol_yaml}
     run_script("convert_to_parquet.py", execution_env)
     run_script("01_data_hygiene.py", execution_env)

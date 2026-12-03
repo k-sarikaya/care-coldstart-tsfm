@@ -16,7 +16,10 @@ baselines. It does not add a foundation model or the cold-start protocol.
 Step A2 adds the cold-start protocol (`configs/protocol.yaml`): for each dataset
 and each history window it defines the target-turbine history, a turbine-disjoint
 source pool from the other turbines of the same farm, and the evaluation set, and
-verifies every split with leakage checks. No model is trained in A2.
+verifies every split with leakage checks. A turbine's dataset files whose sensor
+values disagree with the turbine's majority version stay out of the source pool
+(`source_pool.version_rule`, `care_coldstart/versions.py`) but are still evaluated
+as targets. No model is trained in A2.
 
 ## Layout
 

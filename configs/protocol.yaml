@@ -23,6 +23,10 @@ source_pool:
   time_cutoff: target_prediction_start
   # How far back from the cutoff source rows may reach; "full" = no limit.
   lookback: "full"
+  # "majority": a turbine's dataset files enter the pool only if they carry its
+  # majority sensor version (care_coldstart/versions.py); minority-version files
+  # are still evaluated as targets. "all": no file is excluded.
+  version_rule: "majority"
 
 # A history window with fewer clean rows than this fraction of its nominal row
 # count is flagged as short in splits.csv.

@@ -48,6 +48,7 @@ SOURCE_CHECKS = (
     "source_outside_anomaly_windows",
     "source_partition",
     "source_no_duplicates",
+    "source_majority_version_only",
 )
 EVAL_CHECKS = ("eval_full_prediction_partition",)
 
@@ -183,7 +184,8 @@ def check_history(hist: pd.DataFrame, evaluation: pd.DataFrame, *, target_asset:
 
 
 def check_source(source: pd.DataFrame, *, target_asset: str, prediction_start: pd.Timestamp,
-                 windows: pd.DataFrame, nonnormal: pd.MultiIndex, cfg: dict, pcfg: dict) -> dict:
+                 windows: pd.DataFrame, nonnormal: pd.MultiIndex, cfg: dict, pcfg: dict,
+                 excluded_datasets=frozenset()) -> dict:
     source_partitions = {str(v) for v in pcfg["source_pool"]["partitions"]}
     status_required = bool(pcfg["exclusion"]["normal_status_only"])
     return {
@@ -194,6 +196,9 @@ def check_source(source: pd.DataFrame, *, target_asset: str, prediction_start: p
         "source_outside_anomaly_windows": bool(not window_mask(source["asset"], source["ts"], windows).any()),
         "source_partition": bool(source["partition"].isin(source_partitions).all()),
         "source_no_duplicates": bool(not source.duplicated(["asset", "ts"]).any()),
+        "source_majority_version_only": bool(
+            "src" not in source.columns or not source["src"].astype(str).isin(set(map(str, excluded_datasets))).any()
+        ),
     }
 
 
@@ -211,22 +216,25 @@ def check_eval(evaluation: pd.DataFrame, *, target_asset: str, n_prediction_rows
 def check_split(hist: pd.DataFrame, source: pd.DataFrame, evaluation: pd.DataFrame, *,
                 target_asset: str, prediction_start: pd.Timestamp, gap: pd.Timedelta,
                 n_prediction_rows: int, windows: pd.DataFrame, nonnormal: pd.MultiIndex,
-                cfg: dict, pcfg: dict) -> dict:
+                cfg: dict, pcfg: dict, excluded_datasets=frozenset()) -> dict:
     """Verify a materialised split from its rows. Every value is True when the split is clean."""
     return {
         **check_history(hist, evaluation, target_asset=target_asset, prediction_start=prediction_start,
                         gap=gap, windows=windows, nonnormal=nonnormal, cfg=cfg, pcfg=pcfg),
         **check_source(source, target_asset=target_asset, prediction_start=prediction_start,
-                       windows=windows, nonnormal=nonnormal, cfg=cfg, pcfg=pcfg),
+                       windows=windows, nonnormal=nonnormal, cfg=cfg, pcfg=pcfg,
+                       excluded_datasets=excluded_datasets),
         **check_eval(evaluation, target_asset=target_asset, n_prediction_rows=n_prediction_rows, cfg=cfg),
     }
 
 
 # --------------------------------------------------------------------------- core
 def _source_pool(meta: dict, farm: str, windows: pd.DataFrame, nonnormal: pd.MultiIndex,
-                 cfg: dict, pcfg: dict) -> tuple[pd.DataFrame, dict]:
+                 cfg: dict, pcfg: dict, excluded: frozenset = frozenset()) -> tuple[pd.DataFrame, dict]:
     partitions = {str(v) for v in pcfg["source_pool"]["partitions"]}
-    parts = [frame[frame["partition"].isin(partitions)] for (f, _d), frame in meta.items() if f == farm]
+    members = [(d, frame) for (f, d), frame in meta.items() if f == farm]
+    kept = [(d, frame) for d, frame in members if (farm, str(d)) not in excluded]
+    parts = [frame[frame["partition"].isin(partitions)].assign(src=str(d)) for d, frame in kept]
     raw = pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=list(META))
     disagreements = int(
         raw.drop_duplicates(["asset", "ts", "status"]).duplicated(["asset", "ts"]).sum()
@@ -247,11 +255,17 @@ def _source_pool(meta: dict, farm: str, windows: pd.DataFrame, nonnormal: pd.Mul
         "n_pool_rows_excluded_other_copy_status": int((other_copy & ~window_mask(pool["asset"], pool["ts"], windows)).sum()),
         "n_pool_rows_clean": len(clean),
         "n_pool_assets": pool["asset"].nunique(),
+        "n_pool_datasets": len(kept),
+        "n_pool_datasets_excluded_version": len(members) - len(kept),
     }
     return clean, stats
 
 
-def build_protocol(meta: dict, events: pd.DataFrame, cfg: dict, pcfg: dict) -> dict[str, pd.DataFrame]:
+def build_protocol(meta: dict, events: pd.DataFrame, cfg: dict, pcfg: dict,
+                   excluded: set | None = None) -> dict[str, pd.DataFrame]:
+    """``excluded``: (farm, dataset) files kept out of the source pool (minority sensor versions).
+    They are still evaluated as targets and still count when deciding whether a status is normal in every copy."""
+    excluded = frozenset(excluded or ())
     train_values = {str(v) for v in cfg["partition_train_values"]}
     pred_values = {str(v) for v in cfg["partition_prediction_values"]}
     gap = pd.Timedelta(str(pcfg["gap"]))
@@ -270,7 +284,8 @@ def build_protocol(meta: dict, events: pd.DataFrame, cfg: dict, pcfg: dict) -> d
         farm_events = events[events["farm"].eq(farm)]
         nonnormal, copy_stats = nonnormal_keys(meta, farm, cfg)
         copy_rows.append(copy_stats)
-        pool, stats = _source_pool(meta, farm, windows, nonnormal, cfg, pcfg)
+        pool, stats = _source_pool(meta, farm, windows, nonnormal, cfg, pcfg, excluded)
+        farm_excluded = frozenset(d for f, d in excluded if f == farm)
         pool_rows.append(stats)
         for (f, dataset), m in sorted(meta.items(), key=lambda item: (item[0][0], _natural(item[0][1]))):
             if f != farm:
@@ -323,7 +338,8 @@ def build_protocol(meta: dict, events: pd.DataFrame, cfg: dict, pcfg: dict) -> d
             # Source and evaluation sets do not depend on the history window: check them once.
             fixed_checks = {
                 **check_source(source, target_asset=asset, prediction_start=pred_start,
-                               windows=windows, nonnormal=nonnormal, cfg=cfg, pcfg=pcfg),
+                               windows=windows, nonnormal=nonnormal, cfg=cfg, pcfg=pcfg,
+                               excluded_datasets=farm_excluded),
                 **check_eval(evaluation, target_asset=asset, n_prediction_rows=int(pred.sum()), cfg=cfg),
             }
             for label, length in histories:
@@ -413,20 +429,33 @@ def run_protocol(cache_root: Path, out_dir: Path, cfg: dict, pcfg: dict, hygiene
     out_dir.mkdir(parents=True, exist_ok=True)
     meta = read_metadata(cache_root, cfg)
     events = read_events(cache_root, cfg, meta)
-    tables = build_protocol(meta, events, cfg, pcfg)
+    diag = pcfg.get("duplicate_diagnostics", {})
+    rule = str(pcfg["source_pool"].get("version_rule", "all"))
+    if rule not in ("all", "majority"):
+        raise ValueError(f"unsupported source_pool.version_rule: {rule}")
+    pairs = statuses = None
+    if diag.get("enabled", True):
+        from .duplicates import duplicate_diagnostics
+
+        pairs, statuses = duplicate_diagnostics(cache_root, cfg, max_columns=int(diag.get("max_sensor_columns", 40)))
+    if rule == "majority" and pairs is None:
+        raise ValueError("source_pool.version_rule=majority needs duplicate_diagnostics.enabled=true")
+    from .versions import excluded_datasets, file_roles
+
+    roles = file_roles(pairs) if pairs is not None else pd.DataFrame()
+    excluded = excluded_datasets(roles) if rule == "majority" else set()
+    tables = build_protocol(meta, events, cfg, pcfg, excluded)
     margins_zero = (
         pd.Timedelta(str(pcfg["exclusion"]["anomaly_margin_before"])) == pd.Timedelta(0)
         and pd.Timedelta(str(pcfg["exclusion"]["anomaly_margin_after"])) == pd.Timedelta(0)
     )
     if hygiene_dir is not None and margins_zero:
         tables["consistency_with_hygiene"] = consistency_with_hygiene(tables["dataset_checks"], hygiene_dir)
-    diag = pcfg.get("duplicate_diagnostics", {})
-    if diag.get("enabled", True):
-        from .duplicates import duplicate_diagnostics
-
-        pairs, statuses = duplicate_diagnostics(cache_root, cfg, max_columns=int(diag.get("max_sensor_columns", 40)))
+    if pairs is not None:
         tables["duplicate_pairs"] = pairs
         tables["duplicate_status_pairs"] = statuses
+        tables["file_versions"] = roles.assign(excluded_from_source_pool=roles["role"].isin(("minority", "tied")) & (rule == "majority")) \
+            if len(roles) else roles
     for name, table in tables.items():
         table.to_csv(out_dir / f"{name}.csv", index=False)
     (out_dir / "protocol_config.yaml").write_text(

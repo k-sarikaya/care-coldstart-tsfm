@@ -102,6 +102,19 @@ def build_report(results_root: Path) -> str:
     else:
         lines.append("(yok)")
 
+    versions = _read(d / "file_versions.csv")
+    lines.append("\n2e. Türbin başına çoğunluk sensör sürümü (kaynak havuzuna girecek dosyalar).")
+    if len(versions):
+        versions["version_size"] = _num(versions, "version_size")
+        by_role = versions.groupby(["farm", "role"]).size().unstack(fill_value=0).reset_index()
+        lines.append(by_role.to_string(index=False))
+        odd = versions[versions["role"].ne("majority")]
+        lines.append(f"Havuz dışında bırakılan dosya: {len(odd)} (hedef olarak yine değerlendirilir).")
+        if len(odd):
+            lines.append(odd[["farm", "asset", "dataset", "role", "version_size", "n_versions"]].to_string(index=False))
+    else:
+        lines.append("(dosya yok veya boş)")
+
     consistency = _read(d / "consistency_with_hygiene.csv")
     lines.append("\n3. A1 ile tutarlılık (diğer anomaly olaylarına düşen train satırları, iki bağımsız kod yolu).")
     if len(consistency):
