@@ -191,6 +191,11 @@ def test_run_pilot_stops_on_failed_check(prep, monkeypatch):
         P.run_pilot(prep, {"gbm": lambda: P.GbmNbm()}, datasets=["0"])
 
 
+def test_run_pilot_rejects_unknown_dataset(prep):
+    with pytest.raises(ValueError, match="unknown datasets"):
+        P.run_pilot(prep, {"gbm": lambda: P.GbmNbm()}, datasets=["999"])
+
+
 # --------------------------------------------------------------------------- models
 def test_chronos_adapter_chunks_and_freezes_context():
     pipeline = FakePipeline()
@@ -290,10 +295,11 @@ def test_script_runs_baselines_and_writes_results(tmp_path):
     protocol_yaml.write_text(yaml.safe_dump(protocol_cfg()))
     res = run_script("04_pilot.py", {"CARE_CACHE_ROOT": cache, "CARE_RESULTS_ROOT": tmp_path / "results",
                                      "CARE_PILOT_YAML": pilot_yaml, "CARE_PROTOCOL_YAML": protocol_yaml},
-                     args=["--no-chronos", "--histories", "0D", "2D"])
+                     args=["--no-chronos", "--histories", "0D", "2D", "--limit", "2"])
     assert "RAPOR A3-PİLOT" in res.stdout
     out = tmp_path / "results" / "04_pilot"
     for name in ("summary.csv", "events.csv", "checks.csv", "selection.csv", "report_pilot.md"):
         assert (out / name).exists()
     summary = pd.read_csv(out / "summary.csv")
     assert set(summary["method"]) == {"gbm", "iforest"}
+    assert "datasets: ['0', '1']" in res.stdout

@@ -373,7 +373,10 @@ def run_pilot(prep: Prepared, factories: dict, *, datasets: list[str] | None = N
     alphas = [float(a) for a in pilot["scoring"]["alphas"]]
     smoothing = int(pilot["scoring"]["smoothing_steps"])
     histories = list(pilot["histories"])
-    datasets = datasets or prep.datasets
+    datasets = [str(d) for d in (datasets or prep.datasets)]
+    unknown = [d for d in datasets if (prep.farm, d) not in prep.meta]
+    if unknown:
+        raise ValueError(f"unknown datasets for {prep.farm}: {unknown}; available: {prep.datasets}")
     records: dict[tuple, list] = {}
     split_rows, score_rows, check_rows = [], [], []
     for dataset in datasets:

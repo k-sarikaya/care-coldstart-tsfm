@@ -90,7 +90,7 @@ The protocol, per dataset and history window `k` (`history_windows`):
 ## Running the A3 pilot on Colab
 
 Use `notebooks/03_pilot.ipynb` on a GPU runtime after A2. It runs a one-dataset smoke test
-(`scripts/04_pilot.py --datasets 0 --histories 0D 7D`) and then the full pilot. Outputs are in
+(`scripts/04_pilot.py --limit 1 --histories 0D 7D`) and then the full pilot. Outputs are in
 `results/04_pilot/` (`summary.csv`, `events.csv`, `checks.csv`, `selection.csv`, `report_pilot.md`,
 `decision.json`). The run stops with status 1 if any leakage check fails. For the `full` window the
 Chronos context is capped to the most recent `context.max_context_steps` rows, while the baselines use

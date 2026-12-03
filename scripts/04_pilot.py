@@ -21,6 +21,8 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--datasets", nargs="*", help="restrict to these dataset ids (smoke test)")
     ap.add_argument("--histories", nargs="*", help="override pilot.histories")
+    ap.add_argument("--limit", type=int, help="use only the first N datasets (smoke test)")
+    ap.add_argument("--allow-cpu", action="store_true", help="run Chronos-2 on CPU (very slow)")
     ap.add_argument("--no-chronos", action="store_true", help="run the two baselines only")
     ap.add_argument("--out", default="04_pilot")
     args = ap.parse_args()
@@ -34,7 +36,12 @@ def main() -> int:
         print("results/03_protocol/file_versions.csv missing: run scripts/03_coldstart_protocol.py first")
         return 1
     print(f"farm {prep.farm}: {len(prep.datasets)} datasets, {len(prep.targets)} targets, "
-          f"{len(prep.covariates)} covariates, {len(prep.excluded)} files kept out of the source pool")
+          f"{len(prep.covariates)} covariates, "
+          f"{sum(1 for f, _ in prep.excluded if f == prep.farm)} files kept out of the source pool")
+    datasets = args.datasets
+    if args.limit:
+        datasets = prep.datasets[: args.limit]
+    print(f"datasets: {datasets or prep.datasets}")
 
     seed = int(pilot["seed"])
     factories = {}
@@ -43,8 +50,9 @@ def main() -> int:
         from chronos import Chronos2Pipeline
 
         device = "cuda" if torch.cuda.is_available() else "cpu"
-        if device == "cpu":
-            print("WARNING: no GPU; Chronos-2 will be very slow")
+        if device == "cpu" and not args.allow_cpu:
+            print("NO GPU: switch the Colab runtime to a GPU (Runtime > Change runtime type), or pass --allow-cpu")
+            return 1
         pipeline = Chronos2Pipeline.from_pretrained(pilot["chronos"]["model_id"], device_map=device)
         ch = pilot["chronos"]
         factories["chronos2"] = lambda: Chronos2Nbm(pipeline, horizon=int(ch["horizon_steps"]),
@@ -57,7 +65,7 @@ def main() -> int:
         print(f"  done {dataset} / {label}", flush=True)
 
     try:
-        tables = run_pilot(prep, factories, datasets=args.datasets, progress=progress)
+        tables = run_pilot(prep, factories, datasets=datasets, progress=progress)
     except RuntimeError as err:
         print(f"LEAKAGE CHECK FAILED: {err}")
         return 1
