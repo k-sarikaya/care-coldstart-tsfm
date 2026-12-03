@@ -1,0 +1,29 @@
+# A2 cold-start protocol. Durations are pandas Timedelta strings ("7D", "12h").
+# "full" means the whole training partition of the target dataset; it is the
+# turbine-specific reference, not a cold-start condition.
+history_windows: ["0D", "7D", "14D", "28D", "56D", "full"]
+
+# The target history window ends this long before the first prediction
+# timestamp of the target dataset.
+gap: "0D"
+
+exclusion:
+  # Every anomaly event of an asset, widened by these margins, is removed from
+  # every training row of that asset (target history and source pool alike).
+  anomaly_margin_before: "0D"
+  anomaly_margin_after: "0D"
+  # Keep only rows whose status is in normal_status_values (configs/dataset.yaml).
+  normal_status_only: true
+
+source_pool:
+  # Other turbines of the same farm only; sensor schemas differ between farms.
+  scope: same_farm_other_assets
+  partitions: ["train"]
+  # Source rows must be strictly earlier than the target's first prediction timestamp.
+  time_cutoff: target_prediction_start
+  # How far back from the cutoff source rows may reach; "full" = no limit.
+  lookback: "full"
+
+# A history window with fewer clean rows than this fraction of its nominal row
+# count is flagged as short in splits.csv.
+history_short_fraction: 0.5

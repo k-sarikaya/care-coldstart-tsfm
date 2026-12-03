@@ -30,6 +30,7 @@ columns:
 
 # Values of the partition column treated as the training part. Verify against the real data.
 partition_train_values: ["train"]
+partition_prediction_values: ["prediction"]
 normal_status_values: [0, 2]
 
 baselines:

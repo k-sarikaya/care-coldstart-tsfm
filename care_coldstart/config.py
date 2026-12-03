@@ -30,6 +30,11 @@ def load_dataset_cfg() -> dict:
     return _load_yaml(cfg_file)
 
 
+def load_protocol_cfg() -> dict:
+    cfg_file = Path(os.environ.get("CARE_PROTOCOL_YAML", REPO_ROOT / "configs" / "protocol.yaml"))
+    return _load_yaml(cfg_file)
+
+
 def audit_dir(paths: dict[str, Path]) -> Path:
     d = paths["RESULTS_ROOT"] / "00_audit"
     d.mkdir(parents=True, exist_ok=True)

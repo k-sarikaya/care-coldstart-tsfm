@@ -13,6 +13,11 @@ data. No model is trained and no anomaly method is implemented.
 Step A1 adds data-hygiene checks, the official CARE score adapter, and control
 baselines. It does not add a foundation model or the cold-start protocol.
 
+Step A2 adds the cold-start protocol (`configs/protocol.yaml`): for each dataset
+and each history window it defines the target-turbine history, a turbine-disjoint
+source pool from the other turbines of the same farm, and the evaluation set, and
+verifies every split with leakage checks. No model is trained in A2.
+
 ## Layout
 
 - `care_coldstart/` – package (config, download, conversion, audit, report)
@@ -20,6 +25,7 @@ baselines. It does not add a foundation model or the cold-start protocol.
 - `configs/` – `paths.yaml` (locations) and `dataset.yaml` (source and layout assumptions)
 - `notebooks/00_colab_setup.ipynb` – Colab driver for step A0
 - `notebooks/01_hygiene_baselines.ipynb` – CPU Colab driver for step A1
+- `notebooks/02_coldstart_protocol.ipynb` – CPU Colab driver for step A2
 - `results/` – small CSV/MD outputs copied from a run
 - `tests/` – pytest suite using a synthetic CARE-like structure
 
@@ -28,7 +34,8 @@ baselines. It does not add a foundation model or the cold-start protocol.
 All scripts read `configs/paths.yaml`. Any key can be overridden with an
 environment variable `CARE_<KEY>`: `CARE_DATA_ROOT`, `CARE_ZIP_LOCAL_PATH`,
 `CARE_ZIP_DRIVE_PATH`, `CARE_CACHE_ROOT`, `CARE_RESULTS_ROOT`
-(`CARE_PATHS_YAML` and `CARE_DATASET_YAML` select alternative config files).
+(`CARE_PATHS_YAML`, `CARE_DATASET_YAML` and `CARE_PROTOCOL_YAML` select
+alternative config files).
 
 ## Running on Colab
 
@@ -46,6 +53,24 @@ Use `notebooks/01_hygiene_baselines.ipynb` after the A0 cache exists. It runs
 the hygiene checks, control baselines and A1 report on CPU. All transformations
 used by the isolation-forest baseline are learned separately from each
 dataset's training rows.
+
+## Running A2 on Colab
+
+Use `notebooks/02_coldstart_protocol.ipynb` after A1. It runs
+`scripts/03_coldstart_protocol.py` (exits with status 1 if any leakage check
+fails) and `scripts/print_report_a2.py`. Only metadata columns are read.
+
+The protocol, per dataset and history window `k` (`history_windows`):
+
+- target history: training rows of the target dataset in
+  `[first prediction timestamp - gap - k, first prediction timestamp - gap)`;
+  `full` uses the whole training partition (turbine-specific reference);
+- source pool: training rows of the other turbines of the same farm, strictly
+  before the target's first prediction timestamp, de-duplicated over datasets
+  that share a turbine;
+- in both, rows inside any anomaly event of the row's own turbine (widened by
+  the configured margins) and rows with a non-normal status are removed;
+- evaluation set: the full prediction partition of the target dataset.
 
 ## Tests
 
