@@ -4,6 +4,7 @@ import tracemalloc
 import pandas as pd
 
 from conftest import run_script
+from synthetic_care import make_synthetic_care
 from care_coldstart.config import load_dataset_cfg
 from care_coldstart.convert import convert_all
 from care_coldstart.hygiene import run_hygiene
@@ -140,3 +141,34 @@ def test_hygiene_synthetic_peak_memory_is_recorded(synthetic, tmp_path):
     tracemalloc.stop()
     assert peak > 0
     print(f"synthetic_hygiene_peak_bytes={peak}")
+
+
+def test_hygiene_handles_event_info_missing_asset_column(tmp_path):
+    """Mirrors the real Wind Farm A data, whose shipped event_info.csv has
+    no asset_id column at all (observed via 00_data_audit.py on the real
+    CARE to Compare download). run_hygiene must fall back to the asset id
+    stored in each event's own dataset file instead of raising KeyError,
+    and must produce the SAME event_conflicts.csv / train_contamination.csv
+    rows as when the column is present and already filled in."""
+    cfg = load_dataset_cfg()
+
+    root_with = make_synthetic_care(tmp_path / "with_asset" / "src")
+    cache_with = tmp_path / "with_asset" / "cache"
+    output_with = tmp_path / "with_asset" / "hygiene"
+    convert_all(root_with.parent, cache_with, cfg, log=lambda *_args: None)
+    run_hygiene(cache_with, output_with, cfg)
+
+    root_without = make_synthetic_care(tmp_path / "without_asset" / "src")
+    event_path = root_without / "Wind Farm A" / "event_info.csv"
+    events = pd.read_csv(event_path, sep=";", dtype=str, keep_default_na=False)
+    assert "asset_id" in events.columns  # sanity check on the fixture itself
+    events.drop(columns=["asset_id"]).to_csv(event_path, sep=";", index=False)
+    cache_without = tmp_path / "without_asset" / "cache"
+    output_without = tmp_path / "without_asset" / "hygiene"
+    convert_all(root_without.parent, cache_without, cfg, log=lambda *_args: None)
+    run_hygiene(cache_without, output_without, cfg)  # must not raise KeyError
+
+    for name in ("event_conflicts.csv", "train_contamination.csv"):
+        with_asset = pd.read_csv(output_with / name, dtype=str, keep_default_na=False)
+        without_asset = pd.read_csv(output_without / name, dtype=str, keep_default_na=False)
+        pd.testing.assert_frame_equal(with_asset, without_asset)

@@ -50,6 +50,20 @@ def _status_distribution(values: pd.Series) -> str:
     return ";".join(pairs)
 
 
+def _dataset_asset_lookup(datasets, farm: str, acol: str) -> dict:
+    """Map event_id (= dataset file stem) to an asset id read from that
+    dataset's own parquet column, for farms whose event_info.csv is
+    missing the asset column (observed in Wind Farm A's shipped data)."""
+    lookup: dict[str, str] = {}
+    for farm_name, dataset, frame in datasets:
+        if farm_name != farm or acol not in frame.columns:
+            continue
+        values = frame[acol].dropna().astype(str)
+        if len(values):
+            lookup[str(dataset)] = values.iloc[0]
+    return lookup
+
+
 def _empty_constant_row(farm: str, dataset: str) -> dict:
     return {
         "farm": farm,
@@ -207,6 +221,18 @@ def run_hygiene(cache_root: Path, out_dir: Path, cfg: dict) -> None:
         asset_event_col = cfg["event_info_columns"]["asset"]
         event_id_col = cfg["event_info_columns"]["event_id"]
         parsed = events.copy()
+        if asset_event_col not in parsed.columns:
+            parsed[asset_event_col] = ""
+        blank_asset = parsed[asset_event_col].astype(str).eq("")
+        if blank_asset.any():
+            # Some farms' shipped event_info.csv has no asset column at all
+            # (observed for Wind Farm A); fall back to the asset id stored
+            # in that event's own dataset file, the same source audit.py
+            # uses for the same gap.
+            fallback = _dataset_asset_lookup(datasets, farm, acol)
+            parsed.loc[blank_asset, asset_event_col] = [
+                fallback.get(str(eid), "") for eid in parsed.loc[blank_asset, event_id_col]
+            ]
         parsed["_start"] = pd.to_datetime(parsed[start_col], errors="coerce")
         parsed["_end"] = pd.to_datetime(parsed[end_col], errors="coerce")
         for left_index, left in parsed.reset_index(drop=True).iterrows():
