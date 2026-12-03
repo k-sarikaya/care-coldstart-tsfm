@@ -1,0 +1,40 @@
+# A3-pilot: one farm, cold-start windows, in-context normal-behaviour model vs two simple baselines.
+# This is a direction test with a pre-registered gate, not a source of paper numbers.
+farm: "Wind Farm B"
+histories: ["0D", "7D", "full"]
+seed: 42
+
+selection:
+  # Sensor columns are chosen from feature_description.csv (description text), average statistic only.
+  statistic: average
+  statistic_suffix: {average: avg, maximum: max, minimum: min, std_dev: std}
+  target_include: '(?i)((gearbox|generator|rotor).*temperature|temperature.*(gearbox|generator|rotor))'
+  target_exclude: '(?i)(ambient|outside)'
+  max_targets: 12
+  # Each pattern must match exactly one sensor; their order is the covariate order.
+  covariates:
+    - '^Wind speed$'
+    - '^Active power$'
+    - '^Outside temperature$'
+    - '^Rotor speed$'
+    - '^Gearbox rotational speed$'
+
+context:
+  block_steps: 144            # one day of 600 s rows
+  min_block_fraction: 0.9     # a (turbine, day) block needs this share of clean rows
+  source_blocks: 21           # days of other turbines used as context / training rows
+  calibration_blocks: 7       # disjoint days of other turbines used to calibrate scores and thresholds
+  max_context_steps: 4096     # Chronos-2 context cap (the most recent rows are kept)
+
+scoring:
+  smoothing_steps: 6          # rolling median over one hour
+  alphas: [0.05, 0.02, 0.10]  # calibration false-alarm rates; the first is primary
+  primary_variant: authors_note
+
+chronos:
+  model_id: amazon/chronos-2
+  horizon_steps: 144
+  batch_size: 256
+
+gate:
+  margin: 0.05                # CARE difference (primary alpha, history 7D) needed to continue

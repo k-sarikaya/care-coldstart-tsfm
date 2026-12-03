@@ -35,6 +35,11 @@ def load_protocol_cfg() -> dict:
     return _load_yaml(cfg_file)
 
 
+def load_pilot_cfg() -> dict:
+    cfg_file = Path(os.environ.get("CARE_PILOT_YAML", REPO_ROOT / "configs" / "pilot.yaml"))
+    return _load_yaml(cfg_file)
+
+
 def audit_dir(paths: dict[str, Path]) -> Path:
     d = paths["RESULTS_ROOT"] / "00_audit"
     d.mkdir(parents=True, exist_ok=True)

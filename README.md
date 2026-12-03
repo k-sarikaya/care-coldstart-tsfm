@@ -21,6 +21,13 @@ values disagree with the turbine's majority version stay out of the source pool
 (`source_pool.version_rule`, `care_coldstart/versions.py`) but are still evaluated
 as targets. No model is trained in A2.
 
+Step A3-pilot (`configs/pilot.yaml`, `care_coldstart/pilot.py`) is a small go/no-go test on one
+farm: Chronos-2 used as an in-context normal-behaviour model (frozen context of source-turbine days
+plus the target's clean history) against a gradient-boosting NBM and an Isolation Forest that see
+exactly the same rows. Alarm thresholds are calibrated on source-turbine days disjoint from the
+context, the official CARE score is computed with the vendored scorer, and a pre-registered
+decision (`gate.margin`) is written to `results/04_pilot/decision.json`.
+
 ## Layout
 
 - `care_coldstart/` – package (config, download, conversion, audit, report)
@@ -29,6 +36,7 @@ as targets. No model is trained in A2.
 - `notebooks/00_colab_setup.ipynb` – Colab driver for step A0
 - `notebooks/01_hygiene_baselines.ipynb` – CPU Colab driver for step A1
 - `notebooks/02_coldstart_protocol.ipynb` – CPU Colab driver for step A2
+- `notebooks/03_pilot.ipynb` – GPU Colab driver for the A3 pilot (`requirements-pilot.txt` adds chronos-forecasting)
 - `results/` – small CSV/MD outputs copied from a run
 - `tests/` – pytest suite using a synthetic CARE-like structure
 
@@ -78,6 +86,15 @@ The protocol, per dataset and history window `k` (`history_windows`):
   same turbine and timestamp can occur in several dataset files, and a row is
   kept only if its status is normal in every copy;
 - evaluation set: the full prediction partition of the target dataset.
+
+## Running the A3 pilot on Colab
+
+Use `notebooks/03_pilot.ipynb` on a GPU runtime after A2. It runs a one-dataset smoke test
+(`scripts/04_pilot.py --datasets 0 --histories 0D 7D`) and then the full pilot. Outputs are in
+`results/04_pilot/` (`summary.csv`, `events.csv`, `checks.csv`, `selection.csv`, `report_pilot.md`,
+`decision.json`). The run stops with status 1 if any leakage check fails. For the `full` window the
+Chronos context is capped to the most recent `context.max_context_steps` rows, while the baselines use
+the whole history.
 
 ## Tests
 

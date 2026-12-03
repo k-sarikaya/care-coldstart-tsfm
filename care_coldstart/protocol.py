@@ -109,19 +109,29 @@ def nonnormal_keys(meta: dict, farm: str, cfg: dict) -> tuple[pd.MultiIndex, dic
 
 
 # --------------------------------------------------------------------------- loading
-def read_metadata(cache_root: Path, cfg: dict) -> dict[tuple[str, str], pd.DataFrame]:
-    """Metadata columns of every cached dataset, renamed to ts/asset/partition/status."""
+def read_metadata(cache_root: Path, cfg: dict, extra: list[str] | None = None,
+                  farms: set[str] | None = None) -> dict[tuple[str, str], pd.DataFrame]:
+    """Metadata columns of every cached dataset, renamed to ts/asset/partition/status.
+
+    ``extra`` adds further columns (those present in a file) after the metadata columns;
+    ``farms`` restricts the farms that are read."""
+    import pyarrow.parquet as pq
+
     columns = cfg["columns"]
     rename = {columns["time"]: "ts", columns["asset"]: "asset",
               columns["partition"]: "partition", columns["status"]: "status"}
     meta = {}
     for farm_dir in find_farms(cache_root, cfg):
+        if farms is not None and farm_dir.name not in farms:
+            continue
         for path in farm_datasets(farm_dir, cfg, ".parquet"):
-            frame = pd.read_parquet(path, columns=list(rename)).rename(columns=rename)
+            present = set(pq.read_schema(path).names)
+            more = [c for c in (extra or []) if c in present and c not in rename]
+            frame = pd.read_parquet(path, columns=list(rename) + more).rename(columns=rename)
             frame["ts"] = pd.to_datetime(frame["ts"], errors="coerce")
             frame["asset"] = frame["asset"].astype(str)
             frame["partition"] = frame["partition"].astype(str)
-            meta[(farm_dir.name, path.stem)] = frame[list(META)]
+            meta[(farm_dir.name, path.stem)] = frame[list(META) + more]
     return meta
 
 
