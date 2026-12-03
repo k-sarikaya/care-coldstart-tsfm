@@ -27,3 +27,9 @@ source_pool:
 # A history window with fewer clean rows than this fraction of its nominal row
 # count is flagged as short in splits.csv.
 history_short_fraction: 0.5
+
+# Compare rows that share a turbine and timestamp across dataset files
+# (status, partition and an evenly spaced subset of sensor columns).
+duplicate_diagnostics:
+  enabled: true
+  max_sensor_columns: 40

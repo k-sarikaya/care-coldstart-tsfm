@@ -5,8 +5,10 @@ import yaml
 
 from conftest import run_script
 from care_coldstart.config import load_dataset_cfg
+from care_coldstart.duplicates import duplicate_diagnostics
 from care_coldstart.protocol import (
     EVAL_CHECKS, HISTORY_CHECKS, SOURCE_CHECKS, build_protocol, check_split, exclusion_windows,
+    nonnormal_keys,
 )
 
 T0 = pd.Timestamp("2021-01-01 00:00:00")
@@ -134,6 +136,57 @@ def test_short_history_is_flagged():
     assert split["n_history"] == 0 and split["history_short"]
 
 
+@pytest.mark.parametrize("copy_first", [True, False])
+def test_status_must_be_normal_in_every_copy(copy_first):
+    """d4 is a second file of turbine T1 that marks 14:00 (d2 row 84) as fault while d2 says normal.
+    The row must leave the target history of d2 and the source pool of d3, whatever the file order."""
+    cfg = load_dataset_cfg()
+    meta, events = _toy()
+    d4 = _meta(T0 + 80 * STEP, 10, 0, "T1")
+    d4.loc[4, "status"] = 4  # 14:00
+    ordered = {("F", "0"): d4, **meta} if copy_first else {**meta, ("F", "4"): d4}
+    events = pd.concat([events, pd.DataFrame({
+        "farm": ["F"], "event_id": ["0" if copy_first else "4"], "label": ["normal"],
+        "start": [T0 + 200 * STEP], "end": [T0 + 201 * STEP], "asset": ["T1"]})], ignore_index=True)
+    tables = build_protocol(ordered, events, cfg, _pcfg())
+    split = _row(tables["splits"], "2", "3h")
+    assert split["n_excluded_status_other_copy"] == 1
+    assert split["n_history"] == 13
+    source = _row(tables["splits"], "3", "full")
+    assert source["n_source_rows"] == 100 - 3 - 1 - 1
+    copies = tables["status_copies"].iloc[0]
+    # 14:00 (d4 vs d2) and 15:50 (d2 row 95 fault vs d1 normal)
+    assert copies["n_keys_status_disagree"] == 2
+    assert tables["leakage_checks"]["all_pass"].all()
+
+
+def test_duplicate_diagnostics_compare_copies(tmp_path):
+    cfg = load_dataset_cfg()
+    farm = tmp_path / "cache" / "Farm X"
+    (farm / "datasets").mkdir(parents=True)
+    (farm / "event_info.csv").write_text("event_id;event_label\n1;normal\n2;normal\n", encoding="utf-8")
+    ts = pd.date_range("2021-01-01", periods=10, freq="10min").strftime("%Y-%m-%d %H:%M:%S")
+    base = pd.DataFrame({"time_stamp": ts, "asset_id": "T1", "id": range(10),
+                         "train_test": ["train"] * 10, "status_type_id": [0] * 10,
+                         "sensor_0_avg": [float(i) for i in range(10)], "sensor_1_avg": 1.0})
+    base.to_parquet(farm / "datasets" / "1.parquet")
+    other = base.iloc[4:].copy()
+    other.loc[5, "status_type_id"] = 4
+    other.loc[6, "sensor_0_avg"] = 6.5
+    other.loc[7, "train_test"] = "prediction"
+    other.to_parquet(farm / "datasets" / "2.parquet")
+    pairs, statuses = duplicate_diagnostics(tmp_path / "cache", cfg)
+    row = pairs.iloc[0]
+    assert row["n_shared_timestamps"] == 6
+    assert row["n_status_differ"] == 1
+    assert row["n_columns_compared"] == 2
+    assert row["n_cells_differ"] == 1 and row["n_rows_sensor_differ"] == 1
+    assert row["n_rows_status_and_sensor_differ"] == 0
+    assert row["max_abs_diff"] == pytest.approx(0.5)
+    assert "train/prediction:1" in row["partition_pairs"]
+    assert statuses[["status_a", "status_b", "n_rows"]].values.tolist() == [[0, 4, 1]]
+
+
 # ---------------------------------------------------------------- each check must be able to fail
 def _clean_split():
     cfg = load_dataset_cfg()
@@ -143,8 +196,9 @@ def _clean_split():
     hist = target.iloc[82:90].copy()
     source = meta[("F", "3")].iloc[11:100].copy()
     evaluation = target[target["partition"].eq("prediction")].copy()
+    nonnormal, _ = nonnormal_keys(meta, "F", cfg)
     kwargs = dict(target_asset="T1", prediction_start=T0 + 100 * STEP, gap=pd.Timedelta(0),
-                  n_prediction_rows=20, windows=windows, cfg=cfg, pcfg=_pcfg())
+                  n_prediction_rows=20, windows=windows, nonnormal=nonnormal, cfg=cfg, pcfg=_pcfg())
     return hist, source, evaluation, kwargs, meta
 
 
@@ -158,11 +212,13 @@ def test_clean_split_passes_every_check():
 @pytest.mark.parametrize("corruption, failing", [
     ("hist_prediction_row", {"hist_before_cutoff", "hist_train_partition", "hist_eval_disjoint"}),
     ("hist_other_turbine", {"hist_target_asset"}),
-    ("hist_bad_status", {"hist_normal_status"}),
+    ("hist_bad_status", {"hist_normal_status", "hist_normal_in_every_copy"}),
+    ("hist_bad_in_other_copy", {"hist_normal_in_every_copy"}),
     ("hist_anomaly_row", {"hist_outside_anomaly_windows"}),
     ("source_target_turbine", {"source_asset_disjoint", "source_outside_anomaly_windows"}),
     ("source_future_row", {"source_before_cutoff", "source_partition"}),
-    ("source_bad_status", {"source_normal_status"}),
+    ("source_bad_status", {"source_normal_status", "source_normal_in_every_copy"}),
+    ("source_bad_in_other_copy", {"source_normal_in_every_copy"}),
     ("source_duplicate", {"source_no_duplicates"}),
     ("eval_truncated", {"eval_full_prediction_partition"}),
 ])
@@ -183,6 +239,12 @@ def test_each_leakage_check_detects_its_violation(corruption, failing):
         source = pd.concat([source, meta[("F", "3")].iloc[[115]]])
     elif corruption == "source_bad_status":
         source = pd.concat([source, meta[("F", "3")].iloc[[10]]])
+    elif corruption == "hist_bad_in_other_copy":
+        extra = pd.MultiIndex.from_arrays([["T1"], [target.loc[85, "ts"]]])
+        kwargs["nonnormal"] = kwargs["nonnormal"].append(extra)
+    elif corruption == "source_bad_in_other_copy":
+        extra = pd.MultiIndex.from_arrays([["T2"], [meta[("F", "3")].loc[50, "ts"]]])
+        kwargs["nonnormal"] = kwargs["nonnormal"].append(extra)
     elif corruption == "source_duplicate":
         source = pd.concat([source, source.iloc[[0]]])
     elif corruption == "eval_truncated":

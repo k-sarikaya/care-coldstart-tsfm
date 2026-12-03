@@ -9,7 +9,10 @@ from .protocol import EVAL_CHECKS, HISTORY_CHECKS, SOURCE_CHECKS
 
 
 def _read(path: Path) -> pd.DataFrame:
-    return pd.read_csv(path, dtype={"dataset": str, "history": str}, keep_default_na=False) if path.exists() else pd.DataFrame()
+    if not path.exists() or path.stat().st_size == 0:
+        return pd.DataFrame()
+    return pd.read_csv(path, dtype={"dataset": str, "dataset_a": str, "dataset_b": str, "history": str},
+                       keep_default_na=False)
 
 
 def _num(frame: pd.DataFrame, column: str) -> pd.Series:
@@ -56,6 +59,49 @@ def build_report(results_root: Path) -> str:
     else:
         lines.append("(dosya yok veya boş)")
 
+    copies = _read(d / "status_copies.csv")
+    lines.append("\n2b. Aynı türbin ve zaman damgasının birden çok veri kümesindeki kopyaları (status).")
+    lines.append(copies.to_string(index=False) if len(copies) else "(dosya yok veya boş)")
+    lines.append("Kural: bir satır ancak bütün kopyalarında normal status taşıyorsa eğitimde kullanılır.")
+
+    pairs = _read(d / "duplicate_pairs.csv")
+    lines.append("\n2c. Aynı türbinin veri kümesi çiftleri: ortak zaman damgalarında status ve sensör değeri uyumu.")
+    if len(pairs):
+        for column in ("n_shared_timestamps", "n_status_differ", "n_cells_compared", "n_cells_differ",
+                       "n_cells_nan_vs_value", "n_rows_sensor_differ", "n_rows_status_and_sensor_differ"):
+            pairs[column] = _num(pairs, column)
+        pairs["max_abs_diff"] = _num(pairs, "max_abs_diff")
+        summary = pairs.groupby("farm").agg(
+            n_pairs=("dataset_a", "size"),
+            n_pairs_overlapping=("n_shared_timestamps", lambda s: int((s > 0).sum())),
+            shared_timestamps=("n_shared_timestamps", "sum"),
+            status_differ=("n_status_differ", "sum"),
+            columns_compared=("n_columns_compared", lambda s: pd.to_numeric(s, errors="coerce").max()),
+            cells_compared=("n_cells_compared", "sum"),
+            cells_differ=("n_cells_differ", "sum"),
+            cells_nan_vs_value=("n_cells_nan_vs_value", "sum"),
+            rows_sensor_differ=("n_rows_sensor_differ", "sum"),
+            rows_status_and_sensor_differ=("n_rows_status_and_sensor_differ", "sum"),
+            max_abs_diff=("max_abs_diff", "max"),
+        ).reset_index()
+        lines.append(summary.to_string(index=False))
+        differ = pairs[(pairs["n_status_differ"] > 0) | (pairs["n_cells_differ"] > 0)]
+        lines.append(f"Uyuşmazlık içeren çiftler ({len(differ)}):")
+        if len(differ):
+            lines.append(differ[["farm", "asset", "dataset_a", "dataset_b", "n_shared_timestamps",
+                                 "n_status_differ", "n_rows_sensor_differ", "max_abs_diff",
+                                 "partition_pairs"]].to_string(index=False))
+    else:
+        lines.append("(dosya yok veya boş)")
+    statuses = _read(d / "duplicate_status_pairs.csv")
+    lines.append("\n2d. Uyuşmayan status çiftleri (çiftlik toplamı).")
+    if len(statuses):
+        statuses["n_rows"] = _num(statuses, "n_rows")
+        lines.append(statuses.groupby(["farm", "status_a", "status_b"])["n_rows"].sum()
+                     .reset_index().sort_values(["farm", "n_rows"], ascending=[True, False]).to_string(index=False))
+    else:
+        lines.append("(yok)")
+
     consistency = _read(d / "consistency_with_hygiene.csv")
     lines.append("\n3. A1 ile tutarlılık (diğer anomaly olaylarına düşen train satırları, iki bağımsız kod yolu).")
     if len(consistency):
@@ -91,6 +137,7 @@ def build_report(results_root: Path) -> str:
                 "excl_other_events_total": int(_num(g, "n_excluded_other_events").sum()),
                 "excl_own_event_total": int(_num(g, "n_excluded_own_event").sum()),
                 "excl_status_total": int(_num(g, "n_excluded_status").sum()),
+                "excl_other_copy_total": int(_num(g, "n_excluded_status_other_copy").sum()),
                 "short": int(g["short"].sum()),
                 "zero_rows": int(g["n_history_num"].eq(0).sum()),
             })
@@ -101,7 +148,8 @@ def build_report(results_root: Path) -> str:
         lines.append(f"\nKısa pencereli bölmeler ({len(short)}):")
         if len(short):
             lines.append(short[["farm", "dataset", "history", "n_history_nominal", "n_history",
-                                "n_excluded_other_events", "n_excluded_own_event", "n_excluded_status"]].to_string(index=False))
+                                "n_excluded_other_events", "n_excluded_own_event", "n_excluded_status",
+                                "n_excluded_status_other_copy"]].to_string(index=False))
     else:
         lines.append("(dosya yok veya boş)")
 

@@ -36,6 +36,7 @@ HISTORY_CHECKS = (
     "hist_train_partition",
     "hist_target_asset",
     "hist_normal_status",
+    "hist_normal_in_every_copy",
     "hist_outside_anomaly_windows",
     "hist_eval_disjoint",
 )
@@ -43,6 +44,7 @@ SOURCE_CHECKS = (
     "source_asset_disjoint",
     "source_before_cutoff",
     "source_normal_status",
+    "source_normal_in_every_copy",
     "source_outside_anomaly_windows",
     "source_partition",
     "source_no_duplicates",
@@ -76,6 +78,33 @@ def window_mask(asset: pd.Series, ts: pd.Series, windows: pd.DataFrame) -> pd.Se
                 continue
             mask |= (a == str(w.asset)) & (t >= w.win_start.to_datetime64()) & (t <= w.win_end.to_datetime64())
     return pd.Series(mask, index=ts.index)
+
+
+def row_keys(frame: pd.DataFrame) -> pd.MultiIndex:
+    return pd.MultiIndex.from_arrays([frame["asset"].astype(str).to_numpy(), frame["ts"].to_numpy()],
+                                     names=["asset", "ts"])
+
+
+def nonnormal_keys(meta: dict, farm: str, cfg: dict) -> tuple[pd.MultiIndex, dict]:
+    """(asset, ts) keys that carry a non-normal status in at least one dataset of the farm.
+
+    The same turbine and timestamp occurs in several dataset files whose status
+    values do not always agree; a row counts as normal only if every copy is normal."""
+    parts = [frame[["asset", "ts", "status"]] for (f, _d), frame in meta.items() if f == farm]
+    allrows = pd.concat(parts, ignore_index=True)
+    allrows["normal"] = normal_status(allrows["status"], cfg)
+    grouped = allrows.groupby(["asset", "ts"], sort=False).agg(
+        n_copies=("status", "size"), n_status=("status", "nunique"), all_normal=("normal", "all"))
+    stats = {
+        "farm": farm,
+        "n_keys": len(grouped),
+        "n_keys_multi_copy": int((grouped["n_copies"] > 1).sum()),
+        "n_keys_status_disagree": int((grouped["n_status"] > 1).sum()),
+        "n_keys_nonnormal_any_copy": int((~grouped["all_normal"]).sum()),
+        "n_keys_disagree_with_nonnormal_copy":
+            int(((~grouped["all_normal"]) & (grouped["n_status"] > 1)).sum()),
+    }
+    return grouped.index[~grouped["all_normal"].to_numpy()], stats
 
 
 # --------------------------------------------------------------------------- loading
@@ -137,7 +166,7 @@ def exclusion_windows(events: pd.DataFrame, pcfg: dict) -> pd.DataFrame:
 # --------------------------------------------------------------------------- checks
 def check_history(hist: pd.DataFrame, evaluation: pd.DataFrame, *, target_asset: str,
                   prediction_start: pd.Timestamp, gap: pd.Timedelta, windows: pd.DataFrame,
-                  cfg: dict, pcfg: dict) -> dict:
+                  nonnormal: pd.MultiIndex, cfg: dict, pcfg: dict) -> dict:
     train_values = {str(v) for v in cfg["partition_train_values"]}
     status_required = bool(pcfg["exclusion"]["normal_status_only"])
     cutoff = prediction_start - gap
@@ -147,19 +176,21 @@ def check_history(hist: pd.DataFrame, evaluation: pd.DataFrame, *, target_asset:
         "hist_train_partition": bool(hist["partition"].isin(train_values).all()),
         "hist_target_asset": bool(hist["asset"].eq(str(target_asset)).all()),
         "hist_normal_status": bool(not status_required or normal_status(hist["status"], cfg).all()),
+        "hist_normal_in_every_copy": bool(not status_required or not row_keys(hist).isin(nonnormal).any()),
         "hist_outside_anomaly_windows": bool(not window_mask(hist["asset"], hist["ts"], windows).any()),
         "hist_eval_disjoint": bool(len(shared) == 0),
     }
 
 
 def check_source(source: pd.DataFrame, *, target_asset: str, prediction_start: pd.Timestamp,
-                 windows: pd.DataFrame, cfg: dict, pcfg: dict) -> dict:
+                 windows: pd.DataFrame, nonnormal: pd.MultiIndex, cfg: dict, pcfg: dict) -> dict:
     source_partitions = {str(v) for v in pcfg["source_pool"]["partitions"]}
     status_required = bool(pcfg["exclusion"]["normal_status_only"])
     return {
         "source_asset_disjoint": bool(not source["asset"].eq(str(target_asset)).any()),
         "source_before_cutoff": bool(source.empty or source["ts"].max() < prediction_start),
         "source_normal_status": bool(not status_required or normal_status(source["status"], cfg).all()),
+        "source_normal_in_every_copy": bool(not status_required or not row_keys(source).isin(nonnormal).any()),
         "source_outside_anomaly_windows": bool(not window_mask(source["asset"], source["ts"], windows).any()),
         "source_partition": bool(source["partition"].isin(source_partitions).all()),
         "source_no_duplicates": bool(not source.duplicated(["asset", "ts"]).any()),
@@ -179,19 +210,21 @@ def check_eval(evaluation: pd.DataFrame, *, target_asset: str, n_prediction_rows
 
 def check_split(hist: pd.DataFrame, source: pd.DataFrame, evaluation: pd.DataFrame, *,
                 target_asset: str, prediction_start: pd.Timestamp, gap: pd.Timedelta,
-                n_prediction_rows: int, windows: pd.DataFrame, cfg: dict, pcfg: dict) -> dict:
+                n_prediction_rows: int, windows: pd.DataFrame, nonnormal: pd.MultiIndex,
+                cfg: dict, pcfg: dict) -> dict:
     """Verify a materialised split from its rows. Every value is True when the split is clean."""
     return {
         **check_history(hist, evaluation, target_asset=target_asset, prediction_start=prediction_start,
-                        gap=gap, windows=windows, cfg=cfg, pcfg=pcfg),
+                        gap=gap, windows=windows, nonnormal=nonnormal, cfg=cfg, pcfg=pcfg),
         **check_source(source, target_asset=target_asset, prediction_start=prediction_start,
-                       windows=windows, cfg=cfg, pcfg=pcfg),
+                       windows=windows, nonnormal=nonnormal, cfg=cfg, pcfg=pcfg),
         **check_eval(evaluation, target_asset=target_asset, n_prediction_rows=n_prediction_rows, cfg=cfg),
     }
 
 
 # --------------------------------------------------------------------------- core
-def _source_pool(meta: dict, farm: str, windows: pd.DataFrame, cfg: dict, pcfg: dict) -> tuple[pd.DataFrame, dict]:
+def _source_pool(meta: dict, farm: str, windows: pd.DataFrame, nonnormal: pd.MultiIndex,
+                 cfg: dict, pcfg: dict) -> tuple[pd.DataFrame, dict]:
     partitions = {str(v) for v in pcfg["source_pool"]["partitions"]}
     parts = [frame[frame["partition"].isin(partitions)] for (f, _d), frame in meta.items() if f == farm]
     raw = pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=list(META))
@@ -200,14 +233,18 @@ def _source_pool(meta: dict, farm: str, windows: pd.DataFrame, cfg: dict, pcfg: 
     )
     pool = raw.drop_duplicates(["asset", "ts"], keep="first").reset_index(drop=True)
     keep = ~window_mask(pool["asset"], pool["ts"], windows)
+    other_copy = pd.Series(False, index=pool.index)
     if pcfg["exclusion"]["normal_status_only"]:
-        keep &= normal_status(pool["status"], cfg)
+        own = normal_status(pool["status"], cfg)
+        other_copy = own & row_keys(pool).isin(nonnormal)
+        keep &= own & ~other_copy
     clean = pool[keep].sort_values(["ts", "asset"]).reset_index(drop=True)
     stats = {
         "farm": farm,
         "n_pool_rows_raw": len(raw),
         "n_pool_rows_dedup": len(pool),
         "n_pool_status_disagreements": disagreements,
+        "n_pool_rows_excluded_other_copy_status": int((other_copy & ~window_mask(pool["asset"], pool["ts"], windows)).sum()),
         "n_pool_rows_clean": len(clean),
         "n_pool_assets": pool["asset"].nunique(),
     }
@@ -227,11 +264,13 @@ def build_protocol(meta: dict, events: pd.DataFrame, cfg: dict, pcfg: dict) -> d
     short_fraction = float(pcfg["history_short_fraction"])
     all_windows = exclusion_windows(events, pcfg)
 
-    split_rows, check_rows, dataset_rows, pool_rows = [], [], [], []
+    split_rows, check_rows, dataset_rows, pool_rows, copy_rows = [], [], [], [], []
     for farm in sorted({f for f, _ in meta}):
         windows = all_windows[all_windows["farm"].eq(farm)]
         farm_events = events[events["farm"].eq(farm)]
-        pool, stats = _source_pool(meta, farm, windows, cfg, pcfg)
+        nonnormal, copy_stats = nonnormal_keys(meta, farm, cfg)
+        copy_rows.append(copy_stats)
+        pool, stats = _source_pool(meta, farm, windows, nonnormal, cfg, pcfg)
         pool_rows.append(stats)
         for (f, dataset), m in sorted(meta.items(), key=lambda item: (item[0][0], _natural(item[0][1]))):
             if f != farm:
@@ -251,6 +290,7 @@ def build_protocol(meta: dict, events: pd.DataFrame, cfg: dict, pcfg: dict) -> d
             in_own = window_mask(m["asset"], m["ts"], asset_windows[asset_windows["event_id"].eq(str(dataset))])
             in_other = window_mask(m["asset"], m["ts"], asset_windows[asset_windows["event_id"].ne(str(dataset))])
             normal = normal_status(m["status"], cfg)
+            other_copy_bad = pd.Series(row_keys(m).isin(nonnormal), index=m.index) & normal
             overlapping = farm_events[
                 farm_events["asset"].astype(str).eq(asset)
                 & farm_events["event_id"].ne(str(dataset))
@@ -283,7 +323,7 @@ def build_protocol(meta: dict, events: pd.DataFrame, cfg: dict, pcfg: dict) -> d
             # Source and evaluation sets do not depend on the history window: check them once.
             fixed_checks = {
                 **check_source(source, target_asset=asset, prediction_start=pred_start,
-                               windows=windows, cfg=cfg, pcfg=pcfg),
+                               windows=windows, nonnormal=nonnormal, cfg=cfg, pcfg=pcfg),
                 **check_eval(evaluation, target_asset=asset, n_prediction_rows=int(pred.sum()), cfg=cfg),
             }
             for label, length in histories:
@@ -292,7 +332,7 @@ def build_protocol(meta: dict, events: pd.DataFrame, cfg: dict, pcfg: dict) -> d
                 in_window = train & (m["ts"] >= win_start) & (m["ts"] < win_end)
                 keep = in_window & ~in_own & ~in_other
                 if pcfg["exclusion"]["normal_status_only"]:
-                    keep &= normal
+                    keep &= normal & ~other_copy_bad
                 hist = m[keep]
                 nominal = (
                     int(round((win_end - win_start) / interval))
@@ -309,6 +349,7 @@ def build_protocol(meta: dict, events: pd.DataFrame, cfg: dict, pcfg: dict) -> d
                     "n_excluded_own_event": int((in_window & in_own).sum()),
                     "n_excluded_other_events": int((in_window & in_other).sum()),
                     "n_excluded_status": int((in_window & ~normal).sum()),
+                    "n_excluded_status_other_copy": int((in_window & other_copy_bad).sum()),
                     "history_fraction": fraction,
                     "history_short": bool(nominal and fraction < short_fraction),
                     "prediction_start": pred_start, "prediction_end": pred_end,
@@ -321,7 +362,7 @@ def build_protocol(meta: dict, events: pd.DataFrame, cfg: dict, pcfg: dict) -> d
                 })
                 checks = check_history(
                     hist, evaluation, target_asset=asset, prediction_start=pred_start,
-                    gap=gap, windows=windows, cfg=cfg, pcfg=pcfg,
+                    gap=gap, windows=windows, nonnormal=nonnormal, cfg=cfg, pcfg=pcfg,
                 )
                 checks = {"farm": farm, "dataset": dataset, "history": label, **checks, **fixed_checks}
                 checks["all_pass"] = all(checks[name] for name in HISTORY_CHECKS + SOURCE_CHECKS + EVAL_CHECKS)
@@ -343,6 +384,7 @@ def build_protocol(meta: dict, events: pd.DataFrame, cfg: dict, pcfg: dict) -> d
         "dataset_checks": datasets,
         "turbine_groups": groups,
         "pool_stats": pd.DataFrame(pool_rows),
+        "status_copies": pd.DataFrame(copy_rows),
         "exclusion_windows": all_windows,
     }
 
@@ -378,6 +420,13 @@ def run_protocol(cache_root: Path, out_dir: Path, cfg: dict, pcfg: dict, hygiene
     )
     if hygiene_dir is not None and margins_zero:
         tables["consistency_with_hygiene"] = consistency_with_hygiene(tables["dataset_checks"], hygiene_dir)
+    diag = pcfg.get("duplicate_diagnostics", {})
+    if diag.get("enabled", True):
+        from .duplicates import duplicate_diagnostics
+
+        pairs, statuses = duplicate_diagnostics(cache_root, cfg, max_columns=int(diag.get("max_sensor_columns", 40)))
+        tables["duplicate_pairs"] = pairs
+        tables["duplicate_status_pairs"] = statuses
     for name, table in tables.items():
         table.to_csv(out_dir / f"{name}.csv", index=False)
     (out_dir / "protocol_config.yaml").write_text(

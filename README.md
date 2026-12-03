@@ -58,7 +58,9 @@ dataset's training rows.
 
 Use `notebooks/02_coldstart_protocol.ipynb` after A1. It runs
 `scripts/03_coldstart_protocol.py` (exits with status 1 if any leakage check
-fails) and `scripts/print_report_a2.py`. Only metadata columns are read.
+fails) and `scripts/print_report_a2.py`. The splits use metadata columns only;
+a separate diagnostic compares copies of the same turbine and timestamp across
+dataset files (status, partition, and an evenly spaced subset of sensor columns).
 
 The protocol, per dataset and history window `k` (`history_windows`):
 
@@ -69,7 +71,9 @@ The protocol, per dataset and history window `k` (`history_windows`):
   before the target's first prediction timestamp, de-duplicated over datasets
   that share a turbine;
 - in both, rows inside any anomaly event of the row's own turbine (widened by
-  the configured margins) and rows with a non-normal status are removed;
+  the configured margins) and rows with a non-normal status are removed; the
+  same turbine and timestamp can occur in several dataset files, and a row is
+  kept only if its status is normal in every copy;
 - evaluation set: the full prediction partition of the target dataset.
 
 ## Tests
